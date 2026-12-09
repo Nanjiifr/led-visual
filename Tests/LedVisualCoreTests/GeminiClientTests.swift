@@ -206,4 +206,83 @@ final class GeminiClientTests: XCTestCase {
         XCTAssertEqual(res.answers, [2])
         XCTAssertEqual(res.modelUsed, .gemini35FlashLite)
     }
+
+    func testSolveQuestionRoutesWritingQuestionFromDecisionAPIToGenerativeModel() async throws {
+        var requestedURLs: [String] = []
+        StubURLProtocol.handler = { request in
+            let urlStr = request.url?.absoluteString ?? ""
+            requestedURLs.append(urlStr)
+            let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+
+            if urlStr.hasSuffix("/decisions") {
+                let body = Data(#"""
+                {
+                  "answers": {
+                    "has_mcq": { "type": "noul", "noul": 0.05 },
+                    "has_writing_question": { "type": "noul", "noul": 0.92 }
+                  }
+                }
+                """#.utf8)
+                return (resp, body)
+            } else {
+                let body = Data(#"{"candidates":[{"content":{"parts":[{"text":"TEXT: Mitochondria generate ATP."}]}}]}"#.utf8)
+                return (resp, body)
+            }
+        }
+
+        let client = GeminiClient(
+            session: makeStubbedSession(),
+            maxRetriesPerModel: 0,
+            sleepMs: { _ in }
+        )
+
+        let res = try await client.solveQuestion(
+            jpegFrames: [Data([0xFF, 0xD8])],
+            apiKey: "test-key",
+            model: .geminiDecision1,
+            autoFallback: false
+        )
+
+        XCTAssertEqual(requestedURLs.count, 2)
+        XCTAssertTrue(requestedURLs[0].hasSuffix("/decisions"))
+        XCTAssertTrue(requestedURLs[1].contains("gemini-3.5-flash-lite:generateContent"))
+        XCTAssertEqual(res.answer, .written("Mitochondria generate ATP."))
+        XCTAssertEqual(res.modelUsed, .gemini35FlashLite)
+    }
+
+    func testSolveQuestionHandlesMCQDirectlyWithDecisionAPI() async throws {
+        var requestedURLs: [String] = []
+        StubURLProtocol.handler = { request in
+            let urlStr = request.url?.absoluteString ?? ""
+            requestedURLs.append(urlStr)
+            let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let body = Data(#"""
+            {
+              "answers": {
+                "has_mcq": { "type": "noul", "noul": 0.98 },
+                "has_writing_question": { "type": "noul", "noul": 0.02 },
+                "is_multi_select": { "type": "noul", "noul": 0.05 },
+                "single_choice": { "type": "choice", "choice": "4", "confidence": 0.91 }
+              }
+            }
+            """#.utf8)
+            return (resp, body)
+        }
+
+        let client = GeminiClient(
+            session: makeStubbedSession(),
+            maxRetriesPerModel: 0,
+            sleepMs: { _ in }
+        )
+
+        let res = try await client.solveQuestion(
+            jpegFrames: [Data([0xFF, 0xD8])],
+            apiKey: "test-key",
+            model: .geminiDecision1
+        )
+
+        XCTAssertEqual(requestedURLs.count, 1)
+        XCTAssertEqual(res.answer, .mcq([4]))
+        XCTAssertEqual(res.modelUsed, .geminiDecision1)
+    }
 }

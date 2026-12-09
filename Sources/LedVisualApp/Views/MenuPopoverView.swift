@@ -154,6 +154,8 @@ struct MenuPopoverView: View {
             return .blue
         case .blinking:
             return .purple
+        case .typing:
+            return .cyan
         }
     }
 

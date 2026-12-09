@@ -1,8 +1,51 @@
 import Foundation
 
+public enum QuestionAnswer: Equatable, Sendable {
+    case mcq([Int])
+    case written(String)
+}
+
 public enum AnswerParser {
     /// Maximum reasonable MCQ option index (prevents accidental 4-digit years or stray numbers).
     public static let maxOptionNumber = 20
+
+    /// Parses raw model output into either an MCQ option list or a plain-text written answer.
+    /// Returns `nil` if the output indicates failure/no question or cannot be reliably parsed.
+    public static func parseQuestion(_ rawText: String) -> QuestionAnswer? {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let upper = trimmed
+            .replacingOccurrences(of: "`", with: "")
+            .replacingOccurrences(of: "*", with: "")
+            .uppercased()
+        if isFailureToken(upper) {
+            return nil
+        }
+
+        // Explicit "MCQ: ..." prefix
+        if let mcqBody = stripPrefix("MCQ:", from: trimmed) {
+            guard let parsed = parse(mcqBody) else { return nil }
+            return .mcq(parsed)
+        }
+
+        // Explicit "TEXT: ..." prefix
+        if let textBody = stripPrefix("TEXT:", from: trimmed) {
+            let cleaned = cleanWrittenText(textBody)
+            guard !cleaned.isEmpty, !isFailureToken(cleaned.uppercased()) else { return nil }
+            return .written(cleaned)
+        }
+
+        // Unprefixed fallback: if it cleanly parses as MCQ indices/letters, treat as MCQ
+        if let parsedMCQ = parse(trimmed) {
+            return .mcq(parsedMCQ)
+        }
+
+        // Otherwise treat as a written answer if it isn't a refusal/no-question message
+        let cleaned = cleanWrittenText(trimmed)
+        guard !cleaned.isEmpty, !isFailureToken(cleaned.uppercased()) else { return nil }
+        return .written(cleaned)
+    }
 
     /// Parses raw model output into sorted, deduplicated 1-based answer indices (e.g. `[3]` or `[1, 3]`).
     /// Returns `nil` if the output indicates failure/no question or cannot be reliably parsed.
@@ -115,5 +158,39 @@ public enum AnswerParser {
             return val
         }
         return Array(Set(rawNumbers)).sorted()
+    }
+
+    private static func isFailureToken(_ upper: String) -> Bool {
+        let normalized = upper.trimmingCharacters(in: .whitespacesAndNewlines)
+        return normalized == "NONE"
+            || normalized == "ERROR"
+            || normalized == "UNKNOWN"
+            || normalized == "N/A"
+            || normalized == "0"
+    }
+
+    private static func stripPrefix(_ prefix: String, from text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= prefix.count else { return nil }
+        let idx = trimmed.index(trimmed.startIndex, offsetBy: prefix.count)
+        if trimmed[..<idx].caseInsensitiveCompare(prefix) == .orderedSame {
+            return String(trimmed[idx...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
+    }
+
+    private static func cleanWrittenText(_ text: String) -> String {
+        var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Strip a single outer markdown code fence if the entire answer was fenced
+        if result.hasPrefix("```"), result.hasSuffix("```"), result.count >= 6 {
+            let lines = result.components(separatedBy: .newlines)
+            if lines.count >= 2, lines.first?.hasPrefix("```") == true, lines.last?.trimmingCharacters(in: .whitespaces) == "```" {
+                result = lines.dropFirst().dropLast().joined(separator: "\n")
+                    .trimmingCharacters(in: .newlines)
+            }
+        }
+
+        return result
     }
 }

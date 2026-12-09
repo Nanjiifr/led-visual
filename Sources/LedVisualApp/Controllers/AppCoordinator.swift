@@ -8,6 +8,7 @@ public enum AppStatus: Equatable {
     case recording(frameCount: Int)
     case thinking
     case blinking
+    case typing
 
     public var label: String {
         switch self {
@@ -19,6 +20,8 @@ public enum AppStatus: Equatable {
             return "Analyzing…"
         case .blinking:
             return "Blinking LED…"
+        case .typing:
+            return "Typing answer…"
         }
     }
 }
@@ -55,6 +58,7 @@ public final class AppCoordinator {
     private let keychain: any APIKeyStoring
     private let geminiClient: GeminiClient
     private let blinkEngine: BlinkEngine
+    private let textTyper: TextTyper
     private let screenCapture: ScreenCaptureService
     private let hotkeyMonitor: GlobalHotkeyMonitor
 
@@ -66,12 +70,14 @@ public final class AppCoordinator {
         keychain: any APIKeyStoring = KeychainService(),
         geminiClient: GeminiClient = GeminiClient(),
         blinkEngine: BlinkEngine = BlinkEngine(),
+        textTyper: TextTyper = TextTyper(),
         screenCapture: ScreenCaptureService = ScreenCaptureService()
     ) {
         self.settingsStore = settingsStore
         self.keychain = keychain
         self.geminiClient = geminiClient
         self.blinkEngine = blinkEngine
+        self.textTyper = textTyper
         self.screenCapture = screenCapture
 
         let loadedSettings = settingsStore.load()
@@ -93,10 +99,12 @@ public final class AppCoordinator {
         permissionPollTimer = nil
         activeWorkflowTask?.cancel()
         hotkeyMonitor.stop()
-        // Synchronously cancel any active LED blink and restore original Caps Lock state
+        // Synchronously cancel any active LED blink / typing and restore original Caps Lock state
         let engine = blinkEngine
+        let typer = textTyper
         Task.detached {
             await engine.cancel()
+            await typer.cancel()
         }
     }
 
@@ -217,9 +225,11 @@ public final class AppCoordinator {
         activeWorkflowTask?.cancel()
         activeWorkflowTask = nil
         let engine = blinkEngine
+        let typer = textTyper
         let capture = screenCapture
         Task {
             await engine.cancel()
+            await typer.cancel()
             await capture.cancelRecording()
         }
     }
@@ -304,7 +314,7 @@ public final class AppCoordinator {
                 throw GeminiClientError.missingAPIKey
             }
 
-            let resolution = try await geminiClient.solveMCQ(
+            let resolution = try await geminiClient.solveQuestion(
                 jpegFrames: frames,
                 apiKey: apiKey,
                 model: settings.model,
@@ -312,12 +322,22 @@ public final class AppCoordinator {
             )
             try Task.checkCancellation()
 
-            let answerText = resolution.answers.map(String.init).joined(separator: ", ")
             lastError = nil
-            lastSummary = "\(captureLabel) -> Answer: \(answerText) (\(resolution.modelUsed.rawValue))"
+            switch resolution.answer {
+            case .mcq(let answers):
+                let answerText = answers.map(String.init).joined(separator: ", ")
+                lastSummary = "\(captureLabel) -> Answer: \(answerText) (\(resolution.modelUsed.rawValue))"
 
-            status = .blinking
-            await blinkEngine.blinkAnswers(resolution.answers, timings: settings.blinkTimings)
+                status = .blinking
+                await blinkEngine.blinkAnswers(answers, timings: settings.blinkTimings)
+            case .written(let text):
+                let singleLine = text.replacingOccurrences(of: "\n", with: " ")
+                let preview = singleLine.count > 48 ? String(singleLine.prefix(48)) + "…" : singleLine
+                lastSummary = "\(captureLabel) -> Typed: \"\(preview)\" (\(resolution.modelUsed.rawValue))"
+
+                status = .typing
+                await textTyper.typeText(text, charDelayMs: settings.typingCharDelayMs)
+            }
             if !Task.isCancelled {
                 status = .idle
             }

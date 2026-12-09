@@ -70,6 +70,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var maxRecordingSeconds: Int
     public var blinkTimings: BlinkTimings
     public var swallowHotkeyEvents: Bool
+    public var typingCharDelayMs: Int
 
     public init(
         hotkey: Hotkey = .defaultHotkey,
@@ -80,7 +81,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         maxRecordingFrames: Int = 24,
         maxRecordingSeconds: Int = 30,
         blinkTimings: BlinkTimings = .default,
-        swallowHotkeyEvents: Bool = true
+        swallowHotkeyEvents: Bool = true,
+        typingCharDelayMs: Int = 18
     ) {
         self.hotkey = hotkey
         self.model = model
@@ -91,6 +93,22 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.maxRecordingSeconds = maxRecordingSeconds
         self.blinkTimings = blinkTimings
         self.swallowHotkeyEvents = swallowHotkeyEvents
+        self.typingCharDelayMs = max(0, typingCharDelayMs)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = AppSettings.default
+        hotkey = try container.decodeIfPresent(Hotkey.self, forKey: .hotkey) ?? defaults.hotkey
+        model = try container.decodeIfPresent(AIModel.self, forKey: .model) ?? defaults.model
+        autoFallbackOnServerError = try container.decodeIfPresent(Bool.self, forKey: .autoFallbackOnServerError) ?? defaults.autoFallbackOnServerError
+        holdThresholdMs = try container.decodeIfPresent(Int.self, forKey: .holdThresholdMs) ?? defaults.holdThresholdMs
+        recordingSampleIntervalMs = try container.decodeIfPresent(Int.self, forKey: .recordingSampleIntervalMs) ?? defaults.recordingSampleIntervalMs
+        maxRecordingFrames = try container.decodeIfPresent(Int.self, forKey: .maxRecordingFrames) ?? defaults.maxRecordingFrames
+        maxRecordingSeconds = try container.decodeIfPresent(Int.self, forKey: .maxRecordingSeconds) ?? defaults.maxRecordingSeconds
+        blinkTimings = try container.decodeIfPresent(BlinkTimings.self, forKey: .blinkTimings) ?? defaults.blinkTimings
+        swallowHotkeyEvents = try container.decodeIfPresent(Bool.self, forKey: .swallowHotkeyEvents) ?? defaults.swallowHotkeyEvents
+        typingCharDelayMs = max(0, try container.decodeIfPresent(Int.self, forKey: .typingCharDelayMs) ?? defaults.typingCharDelayMs)
     }
 
     public static let `default` = AppSettings()
