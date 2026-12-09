@@ -3,6 +3,7 @@ import Foundation
 public enum QuestionAnswer: Equatable, Sendable {
     case mcq([Int])
     case written(String)
+    case writtenFields([String])
 }
 
 public enum AnswerParser {
@@ -29,11 +30,15 @@ public enum AnswerParser {
             return .mcq(parsed)
         }
 
-        // Explicit "TEXT: ..." prefix
+        // Explicit "FIELDS: [...]" prefix for multi-field written answers
+        if let fieldsBody = stripPrefix("FIELDS:", from: trimmed) {
+            guard let fields = parseFieldsArray(fieldsBody), !fields.isEmpty else { return nil }
+            return fields.count == 1 ? .written(fields[0]) : .writtenFields(fields)
+        }
+
+        // Explicit "TEXT: ..." prefix (also supports "[[TAB]]" separator if emitted)
         if let textBody = stripPrefix("TEXT:", from: trimmed) {
-            let cleaned = cleanWrittenText(textBody)
-            guard !cleaned.isEmpty, !isFailureToken(cleaned.uppercased()) else { return nil }
-            return .written(cleaned)
+            return parseWrittenOrFields(textBody)
         }
 
         // Unprefixed fallback: if it cleanly parses as MCQ indices/letters, treat as MCQ
@@ -42,9 +47,7 @@ public enum AnswerParser {
         }
 
         // Otherwise treat as a written answer if it isn't a refusal/no-question message
-        let cleaned = cleanWrittenText(trimmed)
-        guard !cleaned.isEmpty, !isFailureToken(cleaned.uppercased()) else { return nil }
-        return .written(cleaned)
+        return parseWrittenOrFields(trimmed)
     }
 
     /// Parses raw model output into sorted, deduplicated 1-based answer indices (e.g. `[3]` or `[1, 3]`).
@@ -192,5 +195,45 @@ public enum AnswerParser {
         }
 
         return result
+    }
+
+    private static func parseWrittenOrFields(_ text: String) -> QuestionAnswer? {
+        let cleaned = cleanWrittenText(text)
+        guard !cleaned.isEmpty, !isFailureToken(cleaned.uppercased()) else { return nil }
+
+        if cleaned.contains("[[TAB]]") {
+            let parts = cleaned
+                .components(separatedBy: "[[TAB]]")
+                .map { cleanWrittenText($0) }
+            guard parts.contains(where: { !$0.isEmpty }) else { return nil }
+            return parts.count == 1 ? .written(parts[0]) : .writtenFields(parts)
+        }
+
+        return .written(cleaned)
+    }
+
+    private static func parseFieldsArray(_ text: String) -> [String]? {
+        let cleaned = cleanWrittenText(text)
+        guard let data = cleaned.data(using: .utf8),
+              let rawArray = try? JSONSerialization.jsonObject(with: data) as? [Any] else {
+            return nil
+        }
+
+        let fields: [String] = rawArray.compactMap { item in
+            switch item {
+            case let str as String:
+                return cleanWrittenText(str)
+            case let num as NSNumber:
+                if CFGetTypeID(num) == CFBooleanGetTypeID() {
+                    return num.boolValue ? "true" : "false"
+                }
+                return num.stringValue
+            default:
+                return nil
+            }
+        }
+
+        guard fields.contains(where: { !$0.isEmpty }) else { return nil }
+        return fields
     }
 }

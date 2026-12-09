@@ -30,6 +30,19 @@ public enum TextTypingPlan {
         }
         return result
     }
+
+    /// Builds a sequence of keystroke actions across multiple input fields, separated by Tab key events.
+    public static func actions(forFields fields: [String]) -> [TypingKeyAction] {
+        guard !fields.isEmpty else { return [] }
+        var result: [TypingKeyAction] = []
+        for (index, field) in fields.enumerated() {
+            if index > 0 {
+                result.append(.tabKey)
+            }
+            result.append(contentsOf: actions(for: field))
+        }
+        return result
+    }
 }
 
 public protocol KeyEventEmitting: Sendable {
@@ -112,13 +125,23 @@ public actor TextTyper {
         charDelayMs: Int = 18,
         initialDelayMs: Int = 80
     ) async {
+        await typeFields([text], charDelayMs: charDelayMs, initialDelayMs: initialDelayMs, tabDelayMs: charDelayMs)
+    }
+
+    public func typeFields(
+        _ fields: [String],
+        charDelayMs: Int = 18,
+        initialDelayMs: Int = 80,
+        tabDelayMs: Int = 80
+    ) async {
         cancel()
 
-        let actions = TextTypingPlan.actions(for: text)
+        let actions = TextTypingPlan.actions(forFields: fields)
         guard !actions.isEmpty else { return }
 
         let clampedDelay = max(0, charDelayMs)
         let clampedInitialDelay = max(0, initialDelayMs)
+        let clampedTabDelay = max(clampedDelay, tabDelayMs)
 
         let task = Task {
             do {
@@ -128,8 +151,11 @@ public actor TextTyper {
                 for (index, action) in actions.enumerated() {
                     try Task.checkCancellation()
                     emitter.emit(action)
-                    if clampedDelay > 0 && index < actions.count - 1 {
-                        try await sleepMs(clampedDelay)
+                    if index < actions.count - 1 {
+                        let delay = (action == .tabKey && fields.count > 1) ? clampedTabDelay : clampedDelay
+                        if delay > 0 {
+                            try await sleepMs(delay)
+                        }
                     }
                 }
             } catch is CancellationError {

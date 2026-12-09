@@ -352,12 +352,15 @@ public final class GeminiClient: Sendable {
                MCQ: <number> (for example: MCQ: 3)
                Or if it clearly requires multiple correct choices (multi-select / checkboxes):
                MCQ: <numbers separated by commas in ascending order> (for example: MCQ: 1,3)
-            2. If a general, short-answer, fill-in-the-blank, coding, or writing question is visible (no selectable MCQ options), output:
+            2. If a general, short-answer, fill-in-the-blank, coding, or writing question with a SINGLE answer box is visible (no selectable MCQ options), output:
                TEXT: <your direct answer>
                - Write ONLY the exact answer to be typed into the answer box.
                - Use plain text only (no markdown formatting like **bold** or ``` code fences, and no preamble like "Here is the answer:").
                - Keep the answer concise, accurate, and directly usable.
-            3. If no question is visible or you cannot determine an answer, output ONLY: NONE
+            3. If a writing / fill-in-the-blank / multi-part question has MULTIPLE separate text input fields (for example 2+ blanks or sub-questions a, b, c with separate boxes), output a JSON string array in visual reading order (top-to-bottom, left-to-right):
+               FIELDS: ["<answer for field 1>", "<answer for field 2>"]
+               - Each element must be plain text only (no markdown or preamble).
+            4. If no question is visible or you cannot determine an answer, output ONLY: NONE
             """
         }
     }

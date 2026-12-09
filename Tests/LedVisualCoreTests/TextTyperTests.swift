@@ -62,4 +62,21 @@ final class TextTyperTests: XCTestCase {
 
         XCTAssertLessThan(emitter.actions.count, 10)
     }
+
+    func testTypeFieldsInsertsTabBetweenFields() async {
+        let emitter = RecordingEmitter()
+        let typer = TextTyper(emitter: emitter, sleepMs: { _ in })
+
+        await typer.typeFields(["AB", "CD", "E"], charDelayMs: 5, initialDelayMs: 0, tabDelayMs: 20)
+
+        XCTAssertEqual(emitter.actions, [
+            .unicode("A"),
+            .unicode("B"),
+            .tabKey,
+            .unicode("C"),
+            .unicode("D"),
+            .tabKey,
+            .unicode("E")
+        ])
+    }
 }
