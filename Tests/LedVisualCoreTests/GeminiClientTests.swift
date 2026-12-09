@@ -285,4 +285,27 @@ final class GeminiClientTests: XCTestCase {
         XCTAssertEqual(res.answer, .mcq([4]))
         XCTAssertEqual(res.modelUsed, .geminiDecision1)
     }
+
+    func testSolveQuestionHandlesMultiFieldWritingResponse() async throws {
+        StubURLProtocol.handler = { request in
+            let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let body = Data(#"{"candidates":[{"content":{"parts":[{"text":"FIELDS: [\"x = 5\", \"y = 10\"]"}]}}]}"#.utf8)
+            return (resp, body)
+        }
+
+        let client = GeminiClient(
+            session: makeStubbedSession(),
+            maxRetriesPerModel: 0,
+            sleepMs: { _ in }
+        )
+
+        let res = try await client.solveQuestion(
+            jpegFrames: [Data([0xFF, 0xD8])],
+            apiKey: "test-key",
+            model: .gemini35FlashLite
+        )
+
+        XCTAssertEqual(res.answer, .writtenFields(["x = 5", "y = 10"]))
+        XCTAssertEqual(res.modelUsed, .gemini35FlashLite)
+    }
 }

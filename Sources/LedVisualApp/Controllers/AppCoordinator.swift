@@ -337,6 +337,13 @@ public final class AppCoordinator {
 
                 status = .typing
                 await textTyper.typeText(text, charDelayMs: settings.typingCharDelayMs)
+            case .writtenFields(let fields):
+                let joined = fields.joined(separator: " | ").replacingOccurrences(of: "\n", with: " ")
+                let preview = joined.count > 48 ? String(joined.prefix(48)) + "…" : joined
+                lastSummary = "\(captureLabel) -> Typed \(fields.count) fields: \"\(preview)\" (\(resolution.modelUsed.rawValue))"
+
+                status = .typing
+                await textTyper.typeFields(fields, charDelayMs: settings.typingCharDelayMs)
             }
             if !Task.isCancelled {
                 status = .idle

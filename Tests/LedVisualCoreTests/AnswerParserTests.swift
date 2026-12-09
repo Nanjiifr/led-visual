@@ -52,4 +52,29 @@ final class AnswerParserTests: XCTestCase {
         XCTAssertNil(AnswerParser.parseQuestion("TEXT: NONE"))
         XCTAssertNil(AnswerParser.parseQuestion(""))
     }
+
+    func testParseQuestionHandlesMultipleFields() {
+        XCTAssertEqual(
+            AnswerParser.parseQuestion(#"FIELDS: ["Paris", "Lyon", "Marseille"]"#),
+            .writtenFields(["Paris", "Lyon", "Marseille"])
+        )
+        XCTAssertEqual(
+            AnswerParser.parseQuestion("FIELDS:\n```json\n[\"42\", \"true\"]\n```"),
+            .writtenFields(["42", "true"])
+        )
+        XCTAssertEqual(
+            AnswerParser.parseQuestion(#"FIELDS: [12, 3.5]"#),
+            .writtenFields(["12", "3.5"])
+        )
+        XCTAssertEqual(
+            AnswerParser.parseQuestion(#"FIELDS: ["only one"]"#),
+            .written("only one")
+        )
+        XCTAssertEqual(
+            AnswerParser.parseQuestion("TEXT: first[[TAB]]second[[TAB]]third"),
+            .writtenFields(["first", "second", "third"])
+        )
+        XCTAssertNil(AnswerParser.parseQuestion(#"FIELDS: ["", "  "]"#))
+        XCTAssertNil(AnswerParser.parseQuestion("FIELDS: not valid json"))
+    }
 }
