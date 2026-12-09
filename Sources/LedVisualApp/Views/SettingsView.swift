@@ -126,12 +126,22 @@ struct SettingsView: View {
                 }
             }
 
+            // MARK: - Written Answer Typing Section
+            Section("Written Answer Typing") {
+                Stepper(
+                    "Keystroke delay: \(coordinator.settings.typingCharDelayMs) ms",
+                    value: $coordinator.settings.typingCharDelayMs,
+                    in: 5...100,
+                    step: 5
+                )
+            }
+
             // MARK: - Permissions Section
             Section("macOS Permissions") {
                 HStack {
                     Image(systemName: coordinator.hasAccessibilityPermission ? "checkmark.circle.fill" : "xmark.circle.fill")
                         .foregroundStyle(coordinator.hasAccessibilityPermission ? .green : .orange)
-                    Text("Accessibility (Global Hotkey)")
+                    Text("Accessibility (Global Hotkey & Typing)")
                     Spacer()
                     if !coordinator.hasAccessibilityPermission {
                         Button("Grant Access") {

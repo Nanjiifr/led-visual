@@ -22,7 +22,7 @@ public enum GeminiClientError: Error, LocalizedError, Sendable {
         case .emptyResponse:
             return "The model returned an empty response."
         case .unparseableAnswer(let rawText):
-            return "Could not parse an MCQ answer number from model output: \"\(rawText)\""
+            return "Could not parse an answer from model output: \"\(rawText)\""
         case .networkError(let detail):
             return "Network error: \(detail)"
         }
@@ -50,6 +50,23 @@ public struct MCQResolution: Equatable, Sendable {
         self.rawText = rawText
         self.modelUsed = modelUsed
     }
+}
+
+public struct QuestionResolution: Equatable, Sendable {
+    public let answer: QuestionAnswer
+    public let rawText: String
+    public let modelUsed: GemmaModel
+
+    public init(answer: QuestionAnswer, rawText: String, modelUsed: GemmaModel) {
+        self.answer = answer
+        self.rawText = rawText
+        self.modelUsed = modelUsed
+    }
+}
+
+public enum QuestionPromptMode: Sendable {
+    case mcqOnly
+    case autoDetect
 }
 
 public final class GeminiClient: Sendable {
@@ -82,6 +99,46 @@ public final class GeminiClient: Sendable {
         model: GemmaModel,
         autoFallback: Bool = true
     ) async throws -> MCQResolution {
+        let resolution = try await solve(
+            jpegFrames: jpegFrames,
+            apiKey: apiKey,
+            model: model,
+            autoFallback: autoFallback,
+            mode: .mcqOnly
+        )
+        guard case .mcq(let answers) = resolution.answer else {
+            throw GeminiClientError.unparseableAnswer(rawText: resolution.rawText)
+        }
+        return MCQResolution(
+            answers: answers,
+            rawText: resolution.rawText,
+            modelUsed: resolution.modelUsed
+        )
+    }
+
+    /// Auto-detects whether the captured frames show an MCQ or a writing/general question and resolves the answer.
+    public func solveQuestion(
+        jpegFrames: [Data],
+        apiKey: String,
+        model: GemmaModel,
+        autoFallback: Bool = true
+    ) async throws -> QuestionResolution {
+        try await solve(
+            jpegFrames: jpegFrames,
+            apiKey: apiKey,
+            model: model,
+            autoFallback: autoFallback,
+            mode: .autoDetect
+        )
+    }
+
+    private func solve(
+        jpegFrames: [Data],
+        apiKey: String,
+        model: GemmaModel,
+        autoFallback: Bool,
+        mode: QuestionPromptMode
+    ) async throws -> QuestionResolution {
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else {
             throw GeminiClientError.missingAPIKey
@@ -100,29 +157,37 @@ public final class GeminiClient: Sendable {
         for candidateModel in modelsToTry {
             do {
                 if candidateModel.usesDecisionsAPI {
-                    let (answers, summary) = try await sendDecisionWithRetries(
+                    let outcome = try await sendDecisionWithRetries(
                         jpegFrames: jpegFrames,
                         apiKey: trimmedKey,
                         model: candidateModel
                     )
-                    return MCQResolution(
-                        answers: answers,
-                        rawText: summary,
-                        modelUsed: candidateModel
-                    )
-                } else {
-                    let rawText = try await sendWithRetries(
-                        jpegFrames: jpegFrames,
-                        apiKey: trimmedKey,
-                        model: candidateModel
-                    )
-                    guard let parsed = AnswerParser.parse(rawText) else {
-                        throw GeminiClientError.unparseableAnswer(rawText: rawText)
+                    switch outcome {
+                    case .mcq(let answers, let summary):
+                        return QuestionResolution(
+                            answer: .mcq(answers),
+                            rawText: summary,
+                            modelUsed: candidateModel
+                        )
+                    case .writingQuestion:
+                        guard mode == .autoDetect else {
+                            throw GeminiClientError.unparseableAnswer(rawText: "NONE (no MCQ detected)")
+                        }
+                        // Decisions API cannot generate free-form text; route to generative fallback model.
+                        return try await solveGenerativeWithFallback(
+                            jpegFrames: jpegFrames,
+                            apiKey: trimmedKey,
+                            primaryModel: candidateModel.fallbackModel,
+                            autoFallback: autoFallback,
+                            mode: mode
+                        )
                     }
-                    return MCQResolution(
-                        answers: parsed,
-                        rawText: rawText,
-                        modelUsed: candidateModel
+                } else {
+                    return try await resolveWithGenerativeModel(
+                        jpegFrames: jpegFrames,
+                        apiKey: trimmedKey,
+                        model: candidateModel,
+                        mode: mode
                     )
                 }
             } catch let error as GeminiClientError {
@@ -139,6 +204,75 @@ public final class GeminiClient: Sendable {
         }
 
         throw lastError
+    }
+
+    private func solveGenerativeWithFallback(
+        jpegFrames: [Data],
+        apiKey: String,
+        primaryModel: AIModel,
+        autoFallback: Bool,
+        mode: QuestionPromptMode
+    ) async throws -> QuestionResolution {
+        var generativeModels = [primaryModel]
+        if autoFallback && !generativeModels.contains(primaryModel.fallbackModel) {
+            generativeModels.append(primaryModel.fallbackModel)
+        }
+
+        var lastError: Error = GeminiClientError.emptyResponse
+        for candidate in generativeModels where !candidate.usesDecisionsAPI {
+            do {
+                return try await resolveWithGenerativeModel(
+                    jpegFrames: jpegFrames,
+                    apiKey: apiKey,
+                    model: candidate,
+                    mode: mode
+                )
+            } catch let error as GeminiClientError {
+                lastError = error
+                if !error.isTransient {
+                    throw error
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    private func resolveWithGenerativeModel(
+        jpegFrames: [Data],
+        apiKey: String,
+        model: AIModel,
+        mode: QuestionPromptMode
+    ) async throws -> QuestionResolution {
+        let rawText = try await sendWithRetries(
+            jpegFrames: jpegFrames,
+            apiKey: apiKey,
+            model: model,
+            mode: mode
+        )
+        switch mode {
+        case .mcqOnly:
+            guard let parsed = AnswerParser.parse(rawText) else {
+                throw GeminiClientError.unparseableAnswer(rawText: rawText)
+            }
+            return QuestionResolution(
+                answer: .mcq(parsed),
+                rawText: rawText,
+                modelUsed: model
+            )
+        case .autoDetect:
+            guard let parsed = AnswerParser.parseQuestion(rawText) else {
+                throw GeminiClientError.unparseableAnswer(rawText: rawText)
+            }
+            return QuestionResolution(
+                answer: parsed,
+                rawText: rawText,
+                modelUsed: model
+            )
+        }
     }
 
     /// Validates the API key by listing models and returning supported Gemini / Gemma model IDs.
@@ -181,28 +315,60 @@ public final class GeminiClient: Sendable {
 
     // MARK: - Request Construction & Response Extraction
 
-    public static func buildPrompt(frameCount: Int) -> String {
-        let captureContext: String
-        if frameCount > 1 {
-            captureContext = "You are given \(frameCount) chronological screenshots recorded while scrolling through a multiple-choice question on screen."
-        } else {
-            captureContext = "You are given a screenshot of a multiple-choice question on screen."
-        }
+    public static func buildPrompt(frameCount: Int, mode: QuestionPromptMode = .mcqOnly) -> String {
+        switch mode {
+        case .mcqOnly:
+            let captureContext: String
+            if frameCount > 1 {
+                captureContext = "You are given \(frameCount) chronological screenshots recorded while scrolling through a multiple-choice question on screen."
+            } else {
+                captureContext = "You are given a screenshot of a multiple-choice question on screen."
+            }
 
-        return """
-        \(captureContext)
-        Identify the multiple-choice question and determine the correct answer option number(s) using 1-based numbering (1 for the first option / A, 2 for the second / B, 3 for the third / C, 4 for the fourth / D, and so on in visual order from top to bottom).
-        Rules:
-        - Output ONLY the number (for example: 3).
-        - If the question clearly allows and requires multiple correct choices (multi-select / checkboxes), output ONLY the numbers separated by commas in ascending order (for example: 1,3).
-        - If no multiple-choice question is visible or you cannot determine an answer, output ONLY: NONE
-        - Do not include any explanation, letters, punctuation, or extra words.
-        """
+            return """
+            \(captureContext)
+            Identify the multiple-choice question and determine the correct answer option number(s) using 1-based numbering (1 for the first option / A, 2 for the second / B, 3 for the third / C, 4 for the fourth / D, and so on in visual order from top to bottom).
+            Rules:
+            - Output ONLY the number (for example: 3).
+            - If the question clearly allows and requires multiple correct choices (multi-select / checkboxes), output ONLY the numbers separated by commas in ascending order (for example: 1,3).
+            - If no multiple-choice question is visible or you cannot determine an answer, output ONLY: NONE
+            - Do not include any explanation, letters, punctuation, or extra words.
+            """
+
+        case .autoDetect:
+            let captureContext: String
+            if frameCount > 1 {
+                captureContext = "You are given \(frameCount) chronological screenshots recorded while scrolling through a question on screen."
+            } else {
+                captureContext = "You are given a screenshot of a question on screen."
+            }
+
+            return """
+            \(captureContext)
+            Identify the question on screen and determine whether it is a multiple-choice question (with selectable options) or a writing / open-ended / short-answer / fill-in-the-blank / coding question.
+
+            Rules:
+            1. If a multiple-choice question with selectable options is visible, determine the correct option number(s) using 1-based numbering (1 for the first option / A, 2 for the second / B, 3 for the third / C, 4 for the fourth / D, and so on in visual order from top to bottom) and output ONLY:
+               MCQ: <number> (for example: MCQ: 3)
+               Or if it clearly requires multiple correct choices (multi-select / checkboxes):
+               MCQ: <numbers separated by commas in ascending order> (for example: MCQ: 1,3)
+            2. If a general, short-answer, fill-in-the-blank, coding, or writing question is visible (no selectable MCQ options), output:
+               TEXT: <your direct answer>
+               - Write ONLY the exact answer to be typed into the answer box.
+               - Use plain text only (no markdown formatting like **bold** or ``` code fences, and no preamble like "Here is the answer:").
+               - Keep the answer concise, accurate, and directly usable.
+            3. If no question is visible or you cannot determine an answer, output ONLY: NONE
+            """
+        }
     }
 
-    public static func buildRequestBody(jpegFrames: [Data], model: AIModel = .gemini35FlashLite) throws -> Data {
+    public static func buildRequestBody(
+        jpegFrames: [Data],
+        model: AIModel = .gemini35FlashLite,
+        mode: QuestionPromptMode = .mcqOnly
+    ) throws -> Data {
         var parts: [[String: Any]] = [
-            ["text": buildPrompt(frameCount: jpegFrames.count)]
+            ["text": buildPrompt(frameCount: jpegFrames.count, mode: mode)]
         ]
         for frame in jpegFrames {
             parts.append([
@@ -215,7 +381,7 @@ public final class GeminiClient: Sendable {
 
         var generationConfig: [String: Any] = [
             "temperature": 0.0,
-            "maxOutputTokens": 1024
+            "maxOutputTokens": mode == .autoDetect ? 2048 : 1024
         ]
         // Enable fast reasoning on Gemini 3.5 models so MCQ accuracy stays high while keeping ~1s latency.
         if model == .gemini35FlashLite || model == .gemini35Flash {
@@ -270,6 +436,10 @@ public final class GeminiClient: Sendable {
                 "type": "noul",
                 "instructions": "Does the input show a multiple-choice question with selectable answer options?"
             ],
+            "has_writing_question": [
+                "type": "noul",
+                "instructions": "Does the input show an open-ended, short-answer, fill-in-the-blank, coding, or writing question without selectable multiple-choice options?"
+            ],
             "is_multi_select": [
                 "type": "noul",
                 "instructions": "Does this question allow or require selecting multiple correct options (e.g. checkboxes or 'select all that apply')?"
@@ -299,7 +469,21 @@ public final class GeminiClient: Sendable {
         return try JSONSerialization.data(withJSONObject: payload, options: [])
     }
 
+    public enum DecisionOutcome: Equatable, Sendable {
+        case mcq(answers: [Int], summary: String)
+        case writingQuestion
+    }
+
     public static func parseDecisionResponse(_ responseData: Data) throws -> (answers: [Int], summary: String) {
+        switch try parseDecisionOutcome(responseData) {
+        case .mcq(let answers, let summary):
+            return (answers, summary)
+        case .writingQuestion:
+            throw GeminiClientError.unparseableAnswer(rawText: "NONE (no MCQ detected)")
+        }
+    }
+
+    public static func parseDecisionOutcome(_ responseData: Data) throws -> DecisionOutcome {
         struct DecisionResponse: Decodable {
             struct AnswerValue: Decodable {
                 let type: String?
@@ -317,6 +501,10 @@ public final class GeminiClient: Sendable {
 
         let hasMCQProb = answersMap["has_mcq"]?.noul ?? 1.0
         guard hasMCQProb >= 0.5 else {
+            let hasWritingProb = answersMap["has_writing_question"]?.noul ?? 0.0
+            if hasWritingProb >= 0.5 {
+                return .writingQuestion
+            }
             throw GeminiClientError.unparseableAnswer(rawText: "NONE (no MCQ detected)")
         }
 
@@ -337,13 +525,13 @@ public final class GeminiClient: Sendable {
                 .sorted()
             if !selected.isEmpty {
                 let text = selected.map(String.init).joined(separator: ",")
-                return (selected, "\(text) (multi)")
+                return .mcq(answers: selected, summary: "\(text) (multi)")
             }
             // Fallback to highest-scoring single choice if multi-select probabilities were borderline
             if let choiceStr = answersMap["single_choice"]?.choice,
                let num = Int(choiceStr),
                (1...decisionOptionCount).contains(num) {
-                return ([num], "\(num)")
+                return .mcq(answers: [num], summary: "\(num)")
             }
             throw GeminiClientError.unparseableAnswer(rawText: "NONE (no confident multi-select options)")
         } else {
@@ -352,13 +540,13 @@ public final class GeminiClient: Sendable {
                let num = Int(choiceStr),
                (1...decisionOptionCount).contains(num) {
                 let pct = Int(((single.confidence ?? 0) * 100).rounded())
-                return ([num], "\(num) (\(pct)%)")
+                return .mcq(answers: [num], summary: "\(num) (\(pct)%)")
             }
 
             // Fallback to strongest option_k if single_choice returned "none" despite high per-option confidence
             if let best = optionProbs.max(by: { $0.prob < $1.prob }), best.prob >= 0.6 {
                 let pct = Int((best.prob * 100).rounded())
-                return ([best.index], "\(best.index) (\(pct)%)")
+                return .mcq(answers: [best.index], summary: "\(best.index) (\(pct)%)")
             }
 
             throw GeminiClientError.unparseableAnswer(rawText: "NONE")
@@ -412,7 +600,7 @@ public final class GeminiClient: Sendable {
         jpegFrames: [Data],
         apiKey: String,
         model: AIModel
-    ) async throws -> (answers: [Int], summary: String) {
+    ) async throws -> DecisionOutcome {
         guard let url = URL(string: "\(baseURL)/decisions") else {
             throw GeminiClientError.invalidURL
         }
@@ -426,19 +614,20 @@ public final class GeminiClient: Sendable {
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
 
         let data = try await executeWithRetries(request)
-        return try Self.parseDecisionResponse(data)
+        return try Self.parseDecisionOutcome(data)
     }
 
     private func sendWithRetries(
         jpegFrames: [Data],
         apiKey: String,
-        model: AIModel
+        model: AIModel,
+        mode: QuestionPromptMode
     ) async throws -> String {
         guard let url = URL(string: "\(baseURL)/models/\(model.rawValue):generateContent") else {
             throw GeminiClientError.invalidURL
         }
 
-        let body = try Self.buildRequestBody(jpegFrames: jpegFrames, model: model)
+        let body = try Self.buildRequestBody(jpegFrames: jpegFrames, model: model, mode: mode)
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 35

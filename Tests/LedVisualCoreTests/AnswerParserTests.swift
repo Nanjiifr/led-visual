@@ -34,4 +34,22 @@ final class AnswerParserTests: XCTestCase {
         XCTAssertNil(AnswerParser.parse("2026"))
         XCTAssertNil(AnswerParser.parse("No multiple choice question visible."))
     }
+
+    func testParseQuestionAutoDetectsMCQAndWrittenAnswers() {
+        XCTAssertEqual(AnswerParser.parseQuestion("MCQ: 3"), .mcq([3]))
+        XCTAssertEqual(AnswerParser.parseQuestion("mcq: 1, 4"), .mcq([1, 4]))
+        XCTAssertEqual(AnswerParser.parseQuestion("2"), .mcq([2]))
+        XCTAssertEqual(AnswerParser.parseQuestion("TEXT: Photosynthesis converts light into chemical energy."), .written("Photosynthesis converts light into chemical energy."))
+        XCTAssertEqual(
+            AnswerParser.parseQuestion("TEXT:\n```\nfunc add(a: Int, b: Int) -> Int {\n    return a + b\n}\n```"),
+            .written("func add(a: Int, b: Int) -> Int {\n    return a + b\n}")
+        )
+        XCTAssertEqual(
+            AnswerParser.parseQuestion("Paris is the capital of France."),
+            .written("Paris is the capital of France.")
+        )
+        XCTAssertNil(AnswerParser.parseQuestion("NONE"))
+        XCTAssertNil(AnswerParser.parseQuestion("TEXT: NONE"))
+        XCTAssertNil(AnswerParser.parseQuestion(""))
+    }
 }
